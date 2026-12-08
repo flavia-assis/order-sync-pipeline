@@ -35,6 +35,7 @@ Python 3.12 or newer runs these directly; nothing to install. Without Python, pu
 ```bash
 python -m app.main                                                    # replay 2026-10-27
 python -m app.sql "SELECT * FROM orders WHERE order_id = 'O-1013'"    # query the table
+python -m app.reconcile                                               # compare orders with Spanner's export
 python -m unittest -v                                                 # run the tests
 ```
 

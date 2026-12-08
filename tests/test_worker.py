@@ -1,8 +1,20 @@
 import json
 import unittest
 
-from app.warehouse import Warehouse
+from app.warehouse import Warehouse, WarehouseUnavailable
 from app.worker import Worker
+
+
+class FailingWarehouse(Warehouse):
+    def __init__(self, failures):
+        super().__init__(":memory:", fail_every=0)
+        self.failures = failures
+
+    def write(self, sql, params=()):
+        if self.failures:
+            self.failures -= 1
+            raise WarehouseUnavailable("temporary failure")
+        return super().write(sql, params)
 
 
 class FakeMessage:
@@ -46,6 +58,43 @@ class WorkerTest(unittest.TestCase):
         self.deliver("m-2", change("O-1", "UPDATE", "2026-10-27T08:01:00.000000Z", "PAID"))
         self.deliver("m-3", change("O-1", "UPDATE", "2026-10-27T08:05:00.000000Z", "SHIPPED"))
         self.assertEqual(self.orders(), [("O-1", "SHIPPED", 2450)])
+
+    def test_duplicate_insert_updates_existing_order(self):
+        self.deliver("m-1", change("O-1", "INSERT", "2026-10-27T08:00:00.000000Z", "CREATED"))
+        self.deliver("m-2", change("O-1", "INSERT", "2026-10-27T08:01:00.000000Z", "PAID"))
+        self.assertEqual(self.orders(), [("O-1", "PAID", 2450)])
+
+    def test_update_before_insert_creates_order_and_older_change_is_ignored(self):
+        self.deliver("m-1", change("O-1", "UPDATE", "2026-10-27T08:05:00.000000Z", "SHIPPED"))
+        self.deliver("m-2", change("O-1", "INSERT", "2026-10-27T08:00:00.000000Z", "CREATED"))
+        self.assertEqual(self.orders(), [("O-1", "SHIPPED", 2450)])
+
+    def test_delete_removes_order_and_older_redelivery_does_not_restore_it(self):
+        self.deliver("m-1", change("O-1", "INSERT", "2026-10-27T08:00:00.000000Z", "CREATED"))
+        self.deliver("m-2", change("O-1", "DELETE", "2026-10-27T08:05:00.000000Z"))
+        self.deliver("m-3", change("O-1", "UPDATE", "2026-10-27T08:01:00.000000Z", "PAID"))
+        self.assertEqual(self.orders(), [])
+
+    def test_newer_update_after_delete_recreates_order(self):
+        self.deliver("m-1", change("O-1", "DELETE", "2026-10-27T08:05:00.000000Z"))
+        self.deliver("m-2", change("O-1", "UPDATE", "2026-10-27T08:06:00.000000Z", "PAID"))
+        self.assertEqual(self.orders(), [("O-1", "PAID", 2450)])
+
+    def test_write_retries_and_acknowledges_after_success(self):
+        self.warehouse = FailingWarehouse(failures=1)
+        self.worker = Worker(self.warehouse)
+        message = self.deliver("m-1", change("O-1", "INSERT", "2026-10-27T08:00:00.000000Z", "CREATED"))
+        self.assertTrue(message.acked)
+        self.assertFalse(message.nacked)
+        self.assertEqual(self.orders(), [("O-1", "CREATED", 2450)])
+
+    def test_exhausted_write_retries_nack_message(self):
+        self.warehouse = FailingWarehouse(failures=Worker.MAX_ATTEMPTS)
+        self.worker = Worker(self.warehouse)
+        message = self.deliver("m-1", change("O-1", "INSERT", "2026-10-27T08:00:00.000000Z", "CREATED"))
+        self.assertFalse(message.acked)
+        self.assertTrue(message.nacked)
+        self.assertEqual(self.orders(), [])
 
     def test_orders_are_kept_apart(self):
         self.deliver("m-1", change("O-1", "INSERT", "2026-10-27T08:00:00.000000Z", "CREATED"))

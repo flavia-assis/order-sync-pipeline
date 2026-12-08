@@ -16,6 +16,10 @@ CREATE TABLE IF NOT EXISTS orders (
     amount_cents INTEGER,
     commit_ts    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS order_tombstones (
+    order_id TEXT PRIMARY KEY,
+    commit_ts TEXT NOT NULL
+);
 """
 
 
@@ -31,7 +35,8 @@ class Warehouse:
         self._writes = 0
 
     def reset(self):
-        self.db.executescript("DROP TABLE IF EXISTS orders;" + SCHEMA)
+        self.db.executescript(
+            "DROP TABLE IF EXISTS orders; DROP TABLE IF EXISTS order_tombstones;" + SCHEMA)
 
     def write(self, sql, params=()):
         """Run one write statement, committed on its own."""
